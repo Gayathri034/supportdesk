@@ -1,8 +1,6 @@
 package com.gayathri.backend;
 
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,20 +12,21 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class TicketController {
 
-    private final List<Ticket> tickets = new CopyOnWriteArrayList<>();
-    private final AtomicLong lastId = new AtomicLong();
+    private final TicketRepository ticketRepository;
+
+    public TicketController(TicketRepository ticketRepository) {
+        this.ticketRepository = ticketRepository;
+    }
 
     @GetMapping("/api/tickets")
     public List<Ticket> getTickets() {
-        return tickets;
+        return ticketRepository.findAll();
     }
 
     @PostMapping("/api/tickets")
     @ResponseStatus(HttpStatus.CREATED)
     public Ticket createTicket(@RequestBody CreateTicketRequest request) {
-        Long id = lastId.incrementAndGet();
-        Ticket ticket = new Ticket(id, request.title(), "OPEN");
-        tickets.add(ticket);
-        return ticket;
+        Ticket ticket = new Ticket(request.title(), "OPEN");
+        return ticketRepository.save(ticket);
     }
 }
