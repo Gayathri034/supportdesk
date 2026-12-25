@@ -10,6 +10,7 @@ import html
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
@@ -173,12 +174,35 @@ def save_excel(rows, new_since, path):
     book.save(path)
 
 
+def plain(text):
+    """Make outside text safe to show in a Markdown table."""
+    text = " ".join(text.split())
+    return re.sub(r"([\\|\[\]<>*_`])", r"\\\1", text).replace("@", "(at)")
+
+
+def save_message(rows, new_since, path):
+    """The daily message: new jobs first, then earlier ones, each with an apply link."""
+    lines = []
+    for heading, is_new in (("New jobs", True), ("Earlier, from the last 3 days", False)):
+        group = [row for row in rows if (row["posted"] >= new_since) == is_new]
+        if not group:
+            continue
+        lines += [f"## {heading} ({len(group)})", "", "| Apply | Company | Title | Location | Visa |",
+                  "| --- | --- | --- | --- | --- |"]
+        for row in group:
+            link = f"[Apply](<{row['link']}>)" if re.match(r"https?://[^\s<>|]+$", row["link"]) else "See Excel"
+            lines.append(f"| {link} | {plain(row['company'])} | {plain(row['title'])} "
+                         f"| {plain(row['location'])} | {plain(row['visa'])} |")
+        lines.append("")
+    Path(path).write_text("\n".join(lines) or "No matching jobs today.\n", encoding="utf-8")
+
+
 def main():
     hours = int(sys.argv[1]) if len(sys.argv) > 1 else 24
     now = datetime.now(timezone.utc)
     new_since = now - timedelta(hours=hours)
     cutoff = now - timedelta(hours=max(hours, FILL_HOURS))
-    rows = []
+    rows, working = [], 0
     sources = [(url.split("/")[3] + " list", from_job_list, url) for url in JOB_LISTS]
     sources += [(company, from_company, company) for company in COMPANIES]
     for name, fetch, target in sources:
@@ -189,9 +213,13 @@ def main():
             continue
         print(f"{name}: {len(found)} fit")
         rows += found
+        working += 1
+    if not working:
+        sys.exit("Every job source failed, so there is no list today.")
     jobs = newest(rows, MAX_JOBS)
     new_count = sum(row["posted"] >= new_since for row in jobs)
     save_excel(jobs, new_since, "jobs.xlsx")
+    save_message(jobs, new_since, "jobs.md")
     print(f"\nSaved {len(jobs)} jobs to jobs.xlsx: {new_count} new in the last {hours} hours, "
           f"{len(jobs) - new_count} earlier")
 
