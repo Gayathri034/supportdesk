@@ -4,7 +4,7 @@ Usage:
     python job_watch.py        # jobs from the last 24 hours are marked NEW
     python job_watch.py 48     # jobs from the last 48 hours are marked NEW
 
-If there are fewer than 50 new jobs, it adds jobs from the last 3 days, marked "Earlier".
+If there are fewer than 70 new jobs, it adds jobs from the last 5 days, marked "Earlier".
 """
 import html
 import re
@@ -44,8 +44,8 @@ SKIP = ["senior", "sr", "staff", "principal", "lead", "manager", "director", "in
 DEFENSE = ["general dynamics", "l3harris", "lockheed", "northrop", "raytheon", "rtx", "bae systems", "leidos",
            "hii", "boeing", "booz allen", "caci", "saic", "peraton", "anduril", "honeywell aerospace"]
 MAX_YEARS = 2
-MAX_JOBS = 50
-FILL_HOURS = 72  # on slow days, fill up with jobs from the last 3 days
+MAX_JOBS = 70
+FILL_HOURS = 120  # on slow days, fill up with jobs from the last 5 days
 MY_TIME = ZoneInfo("America/New_York")
 
 NO_VISA = re.compile(
@@ -183,7 +183,7 @@ def plain(text):
 def save_message(rows, new_since, path):
     """The daily message: new jobs first, then earlier ones, each with an apply link."""
     lines = []
-    for heading, is_new in (("New jobs", True), ("Earlier, from the last 3 days", False)):
+    for heading, is_new in (("New jobs", True), ("Earlier, from the last 5 days", False)):
         group = [row for row in rows if (row["posted"] >= new_since) == is_new]
         if not group:
             continue
