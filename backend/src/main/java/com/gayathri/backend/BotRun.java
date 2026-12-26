@@ -35,7 +35,16 @@ public class BotRun {
         this.status = RunStatus.STARTED;
         this.startedAt = Instant.now();
     }
+        public void succeed() {
+        this.status = RunStatus.SUCCEEDED;
+        this.finishedAt = Instant.now();
+    }
 
+    public void fail(String errorMessage) {
+        this.status = RunStatus.FAILED;
+        this.finishedAt = Instant.now();
+        this.errorMessage = errorMessage;
+    }
     public Long getId() { return id; }
     public String getBotName() { return botName; }
     public RunStatus getStatus() { return status; }
