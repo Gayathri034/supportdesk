@@ -48,7 +48,7 @@ public class BotRun {
     }
 
     public void miss() {
-        // this.status = RunStatus.MISSED;
+        this.status = RunStatus.MISSED;
     }
 
     public Long getId() { return id; }

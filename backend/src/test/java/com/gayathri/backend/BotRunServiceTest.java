@@ -55,7 +55,7 @@ class BotRunServiceTest {
 
         service.findSilentRuns();
 
-        assertEquals(RunStatus.YOUR_STATUS, silentRun.getStatus());
+        assertEquals(RunStatus.MISSED, silentRun.getStatus());
         verify(tickets).save(any(Ticket.class));
     }
 }
