@@ -38,7 +38,13 @@ public class BotRunService {
         BotRun run = findRun(id);
         run.fail(errorMessage);
         String title = run.getBotName() + " failed: " + errorMessage;
-        ticketRepository.save(new Ticket(title, "OPEN"));
+        Ticket ticket = ticketRepository.findFirstByTitleAndStatusNotOrderByIdAsc(title, "CLOSED").orElse(null);
+        if (ticket == null) {
+            ticketRepository.save(new Ticket(title, "OPEN"));
+        } else {
+            ticket.addOccurrence();
+            ticketRepository.save(ticket);
+        }
         return botRunRepository.save(run);
     }
 
