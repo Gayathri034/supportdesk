@@ -5,8 +5,11 @@ Usage:
     python job_watch.py 48     # jobs from the last 48 hours are marked NEW
 
 If there are fewer than 70 new jobs, it adds jobs from the last 5 days, marked "Earlier".
+University jobs get their own list, going back 21 days because there are fewer of them.
+Contract jobs, and extra university jobs, need a free Adzuna key in ADZUNA_APP_ID and ADZUNA_APP_KEY.
 """
 import html
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -39,7 +42,12 @@ ROLES = {
                      "business analyst", "solutions analyst", "information systems", "it analyst", "technology analyst", "solutions engineer"],
 }
 SKIP = ["senior", "sr", "staff", "principal", "lead", "manager", "director", "intern", "internship",
-        "iii", "iv", "phd", "data center", "data entry", "annotator", "hardware", "mechanical", "electrical"]
+        "iii", "iv", "phd", "data center", "data entry", "annotator", "student", "postdoctoral", "architect", "hardware", "mechanical", "electrical"]
+UNIVERSITY = re.compile(r"universit|college|institute of technology|georgia tech|virginia tech|caltech", re.I)
+RESEARCH_TITLES = ["research analyst", "research software", "research programmer", "research computing"]
+UNIVERSITY_DAYS = 21
+MAX_UNIVERSITY_JOBS = 15
+MAX_CONTRACT_JOBS = 10
 # Defense work often needs U.S. citizenship, so these get a warning instead of being hidden.
 DEFENSE = ["general dynamics", "l3harris", "lockheed", "northrop", "raytheon", "rtx", "bae systems", "leidos",
            "hii", "boeing", "booz allen", "caci", "saic", "peraton", "anduril", "honeywell aerospace"]
@@ -68,7 +76,7 @@ def has_word(word, text):
     return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) is not None
 
 
-def role_type(title):
+def role_type(title, company=""):
     """Which kind of role this is, or None if it isn't one I want."""
     title = title.lower()
     if any(has_word(word, title) for word in SKIP):
@@ -76,7 +84,13 @@ def role_type(title):
     for role, words in ROLES.items():
         if any(has_word(word, title) for word in words):
             return role
+    if UNIVERSITY.search(company) and any(has_word(word, title) for word in RESEARCH_TITLES):
+        return "Research"
     return None
+
+
+def is_university(row):
+    return UNIVERSITY.search(row["company"]) is not None
 
 
 def make_row(role, company, title, location, experience, visa, posted, link):
@@ -96,7 +110,7 @@ def from_job_list(url, cutoff):
         posted = datetime.fromtimestamp(job["date_posted"], timezone.utc)
         if posted < cutoff or not job.get("active") or not job.get("is_visible", True):
             continue
-        role = role_type(job["title"])
+        role = role_type(job["title"], job["company_name"])
         us_places = [place for place in job.get("locations", []) if US_PLACE.search(place)]
         visa = job.get("sponsorship", "Other")
         degrees = job.get("degrees") or ["Master's"]
@@ -133,6 +147,32 @@ def from_company(company, cutoff):
     return rows
 
 
+def from_adzuna(cutoff, **search):
+    """US tech jobs from the Adzuna search API. The search settings pick contract or university jobs."""
+    params = {"app_id": os.environ["ADZUNA_APP_ID"], "app_key": os.environ["ADZUNA_APP_KEY"],
+              "category": "it-jobs", "results_per_page": 50, "sort_by": "date",
+              "max_days_old": max(1, (datetime.now(timezone.utc) - cutoff).days), **search}
+    rows = []
+    for page in (1, 2, 3):
+        response = requests.get(f"https://api.adzuna.com/v1/api/jobs/us/search/{page}", params=params, timeout=60)
+        response.raise_for_status()
+        for job in response.json()["results"]:
+            title = html.unescape(re.sub(r"<[^>]+>", "", job["title"]))
+            company = job.get("company", {}).get("display_name", "Not stated")
+            text = job.get("description", "")
+            role = role_type(title, company)
+            posted = datetime.fromisoformat(job["created"])
+            years = max((int(number) for number in YEARS.findall(text)), default=None)
+            if not role or posted < cutoff or NO_VISA.search(text) or (years is not None and years > MAX_YEARS):
+                continue
+            if "contract" in search and job.get("contract_type") != "contract":
+                continue
+            experience = "Not stated - check" if years is None else f"{years} years"
+            rows.append(make_row(role, company, title, job["location"]["display_name"], experience,
+                                 "Not stated - check", posted, job["redirect_url"]))
+    return rows
+
+
 def explain(error):
     """Short reason for a failure. Never prints the URL."""
     status = getattr(error.response, "status_code", None)
@@ -150,10 +190,8 @@ def remove_repeats(rows):
     return list(unique.values())
 
 
-def save_excel(rows, new_since, path):
-    book = Workbook()
-    sheet = book.active
-    sheet.title = "Jobs"
+def add_sheet(book, name, rows, new_since):
+    sheet = book.create_sheet(name)
     sheet.append(["New?", "Role type", "Company", "Title", "Location", "Experience", "Visa", "Posted", "Apply link"])
     for row in rows:
         is_new = row["posted"] >= new_since
@@ -171,7 +209,6 @@ def save_excel(rows, new_since, path):
         sheet.column_dimensions[column].width = width
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
-    book.save(path)
 
 
 def plain(text):
@@ -180,19 +217,19 @@ def plain(text):
     return re.sub(r"([\\|\[\]<>*_`])", r"\\\1", text).replace("@", "(at)")
 
 
-def save_message(rows, new_since, path):
-    """The daily message: new jobs first, then earlier ones, each with an apply link."""
+def save_message(sections, path):
+    """The daily message: one table for each group of jobs, each row with an apply link."""
     lines = []
-    for heading, is_new in (("New jobs", True), ("Earlier, from the last 5 days", False)):
-        group = [row for row in rows if (row["posted"] >= new_since) == is_new]
-        if not group:
+    for heading, rows in sections:
+        if not rows:
             continue
-        lines += [f"## {heading} ({len(group)})", "", "| Apply | Company | Title | Location | Visa |",
-                  "| --- | --- | --- | --- | --- |"]
-        for row in group:
+        lines += [f"## {heading} ({len(rows)})", "", "| Apply | Company | Title | Location | Posted | Visa |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for row in rows:
             link = f"[Apply](<{row['link']}>)" if re.match(r"https?://[^\s<>|]+$", row["link"]) else "See Excel"
+            posted = row["posted"].astimezone(MY_TIME).strftime("%b %d")
             lines.append(f"| {link} | {plain(row['company'])} | {plain(row['title'])} "
-                         f"| {plain(row['location'])} | {plain(row['visa'])} |")
+                         f"| {plain(row['location'])} | {posted} | {plain(row['visa'])} |")
         lines.append("")
     Path(path).write_text("\n".join(lines) or "No matching jobs today.\n", encoding="utf-8")
 
@@ -201,13 +238,21 @@ def main():
     hours = int(sys.argv[1]) if len(sys.argv) > 1 else 24
     now = datetime.now(timezone.utc)
     new_since = now - timedelta(hours=hours)
-    cutoff = now - timedelta(hours=max(hours, FILL_HOURS))
+    job_cutoff = now - timedelta(hours=max(hours, FILL_HOURS))
+    university_cutoff = now - timedelta(days=UNIVERSITY_DAYS)
+
+    sources = [(url.split("/")[3] + " list", lambda url=url: from_job_list(url, university_cutoff))
+               for url in JOB_LISTS]
+    sources += [(name, lambda name=name: from_company(name, job_cutoff)) for name in COMPANIES]
+    has_key = bool(os.environ.get("ADZUNA_APP_ID") and os.environ.get("ADZUNA_APP_KEY"))
+    if has_key:
+        sources.append(("Adzuna universities", lambda: [
+            row for row in from_adzuna(university_cutoff, what="university") if is_university(row)]))
+
     rows, working = [], 0
-    sources = [(url.split("/")[3] + " list", from_job_list, url) for url in JOB_LISTS]
-    sources += [(company, from_company, company) for company in COMPANIES]
-    for name, fetch, target in sources:
+    for name, fetch in sources:
         try:
-            found = fetch(target, cutoff)
+            found = fetch()
         except requests.RequestException as error:
             print(f"[FAILED] {name}: {explain(error)}")
             continue
@@ -216,12 +261,32 @@ def main():
         working += 1
     if not working:
         sys.exit("Every job source failed, so there is no list today.")
-    jobs = newest(rows, MAX_JOBS)
-    new_count = sum(row["posted"] >= new_since for row in jobs)
-    save_excel(jobs, new_since, "jobs.xlsx")
-    save_message(jobs, new_since, "jobs.md")
-    print(f"\nSaved {len(jobs)} jobs to jobs.xlsx: {new_count} new in the last {hours} hours, "
-          f"{len(jobs) - new_count} earlier")
+
+    contracts = []
+    if has_key:
+        try:
+            contracts = newest(from_adzuna(job_cutoff, contract=1, what_or=(
+                "data software developer python java sql servicenow automation support analyst")), MAX_CONTRACT_JOBS)
+        except requests.RequestException as error:
+            print(f"[FAILED] contract jobs: {explain(error)}")
+    else:
+        print("[SKIPPED] contract jobs: no Adzuna key set")
+
+    universities = newest([row for row in rows if is_university(row)], MAX_UNIVERSITY_JOBS)
+    jobs = newest([row for row in rows if not is_university(row) and row["posted"] >= job_cutoff], MAX_JOBS)
+    new_jobs = [row for row in jobs if row["posted"] >= new_since]
+    earlier = [row for row in jobs if row["posted"] < new_since]
+
+    book = Workbook()
+    book.remove(book.active)
+    add_sheet(book, "Jobs", jobs, new_since)
+    add_sheet(book, "Universities", universities, new_since)
+    add_sheet(book, "Contract jobs", contracts, new_since)
+    book.save("jobs.xlsx")
+    save_message([("New jobs", new_jobs), (f"University jobs, last {UNIVERSITY_DAYS} days", universities),
+                  ("Contract jobs", contracts), ("Earlier, from the last 5 days", earlier)], "jobs.md")
+    print(f"\nSaved {len(new_jobs)} new and {len(earlier)} earlier jobs, {len(universities)} university jobs "
+          f"and {len(contracts)} contract jobs to jobs.xlsx")
 
 
 if __name__ == "__main__":
